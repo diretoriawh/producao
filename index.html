@@ -218,7 +218,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F6.0';
+var APP_VERSAO = 'F7.0';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -806,10 +806,12 @@ $('btGestao').onclick = function () {
     abrirModal('<h3>Gestão</h3>' +
       (d.transformar ? '<button class="bloco" id="gTransf">Transformar peça (trocar SKU)</button>' : '') +
       (d.cancelar ? '<button class="bloco perigo" id="gCanc">Cancelar peça</button>' : '') +
+      (d.migrar ? '<button class="bloco claro" id="gMig">Migração: marcar posição da peça</button>' : '') +
       '<p class="msg info">Precisa de rede. Peça embalada não é cancelada: avaria, defeito ou extravio vão por NC → Reprovar.</p>' +
       '<button class="sec bloco" id="gFechar">Fechar</button>');
     if ($('gTransf')) $('gTransf').onclick = function () { pedirSerialGestao('Transformar: serial da peça', previaTransfApp); };
     if ($('gCanc')) $('gCanc').onclick = function () { pedirSerialGestao('Cancelar: serial da peça', previaCancApp); };
+    if ($('gMig')) $('gMig').onclick = function () { pedirSerialGestao('Migração: serial da peça', previaMigApp); };
     $('gFechar').onclick = fecharModal;
   }).catch(function (e) { espera(false); if (e.sessao) return sessaoCaiu(e); telaVermelha(e.rede ? 'Gestão precisa de rede.' : e.message); });
 };
@@ -898,6 +900,44 @@ function previaCancApp(serial) {
       });
     };
   }).catch(function (e) { espera(false); if (e.sessao) { fecharModal(); return sessaoCaiu(e); } abrirModal('<div class="msg erro">' + esc(e.rede ? 'Sem rede.' : e.message) + '</div><button class="sec bloco" id="gVoltar">Fechar</button>'); $('gVoltar').onclick = fecharModal; });
+}
+
+/* ================= MIGRAÇÃO no app (Fase 7): marcar a última operação feita na OP antiga ================= */
+function previaMigApp(serial) {
+  espera(true);
+  chamar('previaMigracaoApp', APP.token, serial).then(function (r) {
+    espera(false);
+    var h = '<h3>Migração ' + esc(r.serial) + '</h3><table><tr><td>Serial</td><td><b>' + esc(r.serial) + '</b></td></tr><tr><td>SKU</td><td>' + esc(r.sku) + '</td></tr></table>';
+    if (r.bloqueio) { abrirModal(h + '<div class="msg erro">' + esc(r.bloqueio) + '</div><button class="sec bloco" id="gVoltar">Fechar</button>'); $('gVoltar').onclick = fecharModal; return; }
+    abrirModal(h + '<p class="msg info">Escolha a ÚLTIMA operação que a peça já fez na OP antiga. Ela segue da operação seguinte. Errou? Não dá para remarcar: cancele o serial e gere outra peça de migração no painel.</p>' +
+      r.ops.map(function (o, i) { return '<button class="bloco claro" data-mop="' + i + '">' + esc(o.nome) + '</button>'; }).join('') +
+      '<div id="gMsg"></div><button class="sec bloco" id="gVoltar">Voltar</button>');
+    $('gVoltar').onclick = fecharModal;
+    var idc = 'M' + uuid().slice(1);
+    document.querySelectorAll('[data-mop]').forEach(function (b) {
+      b.onclick = function () {
+        var o = r.ops[Number(b.getAttribute('data-mop'))];
+        abrirModal(h + '<p class="msg alerta" style="font-size:20px">Última operação feita: <b>' + esc(o.nome) + '</b>.<br>A peça segue da operação seguinte. Confirmar?</p><div id="gMsg"></div>' +
+          '<div class="linha" style="margin-top:10px"><button class="ok" id="gConf">Confirmar</button><button class="sec" id="gVoltar">Voltar</button></div>');
+        $('gVoltar').onclick = function () { previaMigApp(r.serial); };
+        $('gConf').onclick = function () {
+          $('gConf').disabled = true;
+          chamarCom(20000, 'marcarMigracao', [APP.token, { serial: r.serial, op: o.codigo, idCliente: idc }]).then(function (x) {
+            if (!x.ok) { abrirModal(h + '<div class="msg erro">' + esc(x.msg) + '</div><button class="sec bloco" id="gVoltar">Fechar</button>'); $('gVoltar').onclick = fecharModal; return; }
+            abrirModal('<h3>Posição marcada</h3><p class="msg ok">' + esc(x.serial + ' (' + x.sku + '): feita até ' + x.ultima + '.') + '</p>' +
+              (x.proxima ? '<p class="msg info">Próxima operação: <b>' + esc(x.proxima) + '</b>.</p>' : '') +
+              '<button class="bloco" id="gProx">Marcar outra peça</button><button class="sec bloco" id="gVoltar">Fechar</button>');
+            $('gProx').onclick = function () { pedirSerialGestao('Migração: serial da peça', previaMigApp); };
+            $('gVoltar').onclick = fecharModal;
+          }).catch(function (e) {
+            if ($('gConf')) $('gConf').disabled = false;
+            if (e.sessao) { fecharModal(); return sessaoCaiu(e); }
+            aviso('gMsg', e.rede ? 'Sem rede: tente de novo (não grava em dobro).' : e.message, 'erro');
+          });
+        };
+      };
+    });
+  }).catch(function (e) { espera(false); if (e.sessao) { fecharModal(); return sessaoCaiu(e); } abrirModal('<div class="msg erro">' + esc(e.rede ? 'Migração precisa de rede.' : e.message) + '</div><button class="sec bloco" id="gVoltar">Fechar</button>'); $('gVoltar').onclick = fecharModal; });
 }
 
 /* ================= NÃO CONFORMIDADE (tela laranja) ================= */
