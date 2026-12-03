@@ -218,7 +218,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F4.0';
+var APP_VERSAO = 'F6.0';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -545,6 +545,8 @@ var LEIT = { etapa: 'serial', serial: '', origem: 'CAMERA', ocupado: false, ulti
 
 function leEan() { var s = sincLocal(); return !!(s && s.leEan && s.estacao === APP.usuario.estacao); }
 function ehEmbalagem() { return !!(APP.usuario && APP.usuario.estacao === 'EMBALAGEM'); }
+// Fase 6: ASTP também na Conferência de Estoque
+function aceitaAstp() { return !!(APP.usuario && (APP.usuario.estacao === 'EMBALAGEM' || APP.usuario.estacao === 'CONFERENCIA')); }
 
 function abrirLeitura() {
   mostrar('telaLogin', false); mostrar('telaLeitura', true);
@@ -566,7 +568,7 @@ function pedirSerial() {
   if (LEIT.nc) return pedirSerialNC();
   LEIT.etapa = 'serial'; LEIT.serial = '';
   $('pedido').className = 'pedido';
-  $('pedido').innerHTML = 'Leia o SERIAL' + (leEan() ? '<small>depois o EAN da etiqueta de SKU' + (ehEmbalagem() ? ' · ASTP: leia só o EAN' : '') + '</small>' : '');
+  $('pedido').innerHTML = 'Leia o SERIAL' + (leEan() ? '<small>depois o EAN da etiqueta de SKU' + (aceitaAstp() ? ' · ASTP: leia só o EAN' : '') + '</small>' : '');
   mostrar('btCancelarEan', false); mostrar('btCancelarNC', false);
   $('manual').placeholder = 'Digitar serial (se a etiqueta não ler)';
 }
@@ -607,7 +609,7 @@ function aoLer(txt, origem) {
       return enviar({ serial: txt });
     }
     if (RE_EAN13.test(txt)) {
-      if (ehEmbalagem()) { LEIT.origem = origem; return enviarAstp(txt); } // ASTP: só o EAN, na Embalagem
+      if (aceitaAstp()) { LEIT.origem = origem; return enviarAstp(txt); } // ASTP: só o EAN, na Embalagem e na Conferência de Estoque
       return dica('Isso é um EAN. Leia primeiro o SERIAL.');
     }
     return dica('Código não reconhecido: ' + txt);
@@ -831,6 +833,7 @@ function previaTransfApp(serial) {
     var h = '<h3>Transformar ' + esc(r.serial) + '</h3>' + linhaInfo(r) +
       '<p class="msg info">' + (r.tipo === 'ACABADA' ? 'Peça acabada: passa de novo por Acabamento, Qualidade e Embalagem (não conta de novo).' : 'Peça em processo: segue de onde estava.') +
       ' O par novo de etiquetas vai para a fila de impressão do painel; a peça fica travada até ele ser impresso.</p>' +
+      (r.avisoT ? '<p class="msg alerta">' + esc(r.avisoT) + '</p>' : '') +
       (r.historico ? '<p class="msg alerta">Peça no histórico: ao confirmar, ela volta e é transformada na mesma ação.</p>' : '');
     if (r.bloqueio) { abrirModal(h + '<div class="msg erro">' + esc(r.bloqueio) + '</div><button class="sec bloco" id="gVoltar">Fechar</button>'); $('gVoltar').onclick = fecharModal; return; }
     abrirModal(h + '<label>Novo SKU</label><input id="gFiltro" placeholder="Filtrar…"><select class="lista" id="gSku" size="6"></select><div id="gAviso"></div>' +
@@ -1219,7 +1222,7 @@ function abrirAjuda() {
     '<li>Ajustes → Acessibilidade → <b>Acesso Guiado</b> → ligar e definir código.</li>' +
     '<li>Abra o app e clique 3 vezes no botão lateral → Iniciar.</li></ol>' +
     '<p><b>Não conformidade</b>: na tela verde, toque em NÃO CONFORME (desfaz o registro desta operação) ou use <b>Registrar NC</b> no topo. Sem rede, a NC fica guardada no tablet e vai sozinha; <b>separe a peça</b>.</p>' +
-    '<p><b>ASTP (Embalagem)</b>: leia só o EAN da etiqueta de SKU no lugar do serial. Cada leitura é 1 unidade: toque OK antes da próxima. Leu duas vezes? Toque <b>Anular</b> logo em seguida.</p>' +
+    '<p><b>ASTP (Embalagem e Conferência de Estoque)</b>: leia só o EAN da etiqueta de SKU no lugar do serial. Cada leitura é 1 unidade: toque OK antes da próxima. Leu duas vezes? Toque <b>Anular</b> logo em seguida.</p>' +
     '<p class="msg info">Deixe o tablet na tomada: a tela fica sempre ligada enquanto o app está aberto.</p>' +
     '<button class="sec bloco" id="aFechar">Fechar</button>');
   $('aFechar').onclick = fecharModal;
