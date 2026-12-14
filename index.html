@@ -218,7 +218,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.1';
+var APP_VERSAO = 'F7.2';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -692,7 +692,7 @@ function telaVerde(serial, sku, ms, pendente, idLeitura, r) {
   LEIT.ignorar[serial] = Date.now(); delete LEIT.ignorarMs[serial];
   if (LEIT.serial) { LEIT.ignorar[normal(LEIT.serial)] = Date.now(); delete LEIT.ignorarMs[normal(LEIT.serial)]; }
   $('resultado').innerHTML = '<div class="res verde"><div class="grande">✔ REGISTRADO</div>' +
-    '<div class="det">' + esc(serial) + (sku ? ' · ' + esc(sku) : '') + ' · ' + esc(APP.usuario.estacaoNome) + (ms ? ' · ' + msTxt(ms) : '') + '</div>' +
+    '<div class="det">' + esc(serial) + (sku ? ' · ' + esc(sku) : '') + ' · ' + esc(APP.usuario.estacaoNome) + (ms ? ' · ' + msTxt(ms) + (r && r.ms ? ' (servidor ' + msTxt(r.ms) + ')' : '') : '') + '</div>' +
     (r && r.transf ? '<div class="faixa">TRANSFORMAÇÃO</div>' : '') +
     (r && r.releitura ? '<div class="faixa">LIDA DE NOVO (liberada de NC)</div>' : '') +
     (pendente ? '<div class="pend">⏳ pendente — sem rede, envia sozinho</div>' : '') +
