@@ -255,7 +255,7 @@ function chamarCom(ms, fn, args) {
     body: JSON.stringify({ fn: fn, args: args })
   }).then(function (r) {
     if (!r.ok) { var e = new Error('Servidor respondeu ' + r.status); e.rede = r.status >= 500 || r.status === 429; throw e; }
-    return r.json();
+    return r.json().catch(function () { var e = new Error('Resposta inválida do servidor'); e.rede = true; throw e; }); // não-JSON (página de erro): trata como rede
   }, function () { var e = new Error('Sem conexão com o servidor'); e.rede = true; throw e; })
     .then(function (d) {
       clearTimeout(tm);
@@ -374,6 +374,12 @@ function sincronizar() {
 
 function chaveFila(x) { return x.tipo === 'nc' ? x.idNC : (x.tipo === 'astpAnular' ? x.idAnul : x.idLeitura); }
 var _enviandoFila = false;
+function recusarFila(item, msg) {
+  var rec = lsJson('recusadas', []);
+  rec.push({ serial: item.serial, msg: (item.tipo === 'nc' ? 'NC NÃO registrada — ' : (item.tipo === 'astpAnular' ? 'ASTP NÃO anulado — ' : '')) + msg, quando: item.horaTablet, quem: item.usuarioNome, est: item.estacaoNome });
+  lsPut('recusadas', rec);
+  mostrarRecusadas();
+}
 function enviarFila() {
   if (_enviandoFila || !lerFila().length) return Promise.resolve();
   _enviandoFila = true;
@@ -394,14 +400,18 @@ function enviarFila() {
       envio.then(function (r) {
         var chave = chaveFila(item);
         gravarFila(lerFila().filter(function (x) { return chaveFila(x) !== chave; }));
-        if (!r.ok) {
-          var rec = lsJson('recusadas', []);
-          rec.push({ serial: item.serial, msg: (item.tipo === 'nc' ? 'NC NÃO registrada — ' : (item.tipo === 'astpAnular' ? 'ASTP NÃO anulado — ' : '')) + r.msg, quando: item.horaTablet, quem: item.usuarioNome, est: item.estacaoNome });
-          lsPut('recusadas', rec);
-          mostrarRecusadas();
-        }
+        if (!r.ok) recusarFila(item, r.msg);
         prox();
-      }).catch(function () { // sem rede ou servidor ocupado: tenta de novo no próximo ciclo
+      }).catch(function (e) { // sem rede ou servidor ocupado: tenta de novo no próximo ciclo
+        var f = lerFila();
+        // erro permanente: após 10 tentativas vai p/ recusadas (visível ao operador), não trava a fila.
+        // ocupado/cota/sessão são passageiros: esses continuam tentando sem contar (a leitura não pode se perder)
+        var passageiro = !e || e.rede || e.sessao || e.troca || /ocupado|too many|limite|tempo|timeout|tente de novo/i.test(e.message || '');
+        if (!passageiro && f[0] && chaveFila(f[0]) === chaveFila(item)) {
+          f[0].tent = (f[0].tent || 0) + 1;
+          if (f[0].tent >= 10) { gravarFila(f.slice(1)); recusarFila(item, e.message); return prox(); }
+          gravarFila(f);
+        }
         _enviandoFila = false; atualizarRede(); fim();
       });
     })();
@@ -764,6 +774,8 @@ function fecharAstp() {
 }
 function anularAstpAgora(ean, sku, idLeitura) {
   $('btAstpAnular').disabled = true; $('btAstpOk').disabled = true;
+  // a fila pode estar enviando esta leitura agora: espera terminar e só então decide (tirar da fila ou anular no servidor)
+  if (_enviandoFila) return void setTimeout(function () { anularAstpAgora(ean, sku, idLeitura); }, 300);
   var fim = function (txt) {
     LEIT.astp = null; LEIT.ignorar[ean] = Date.now(); LEIT.ignorarMs[ean] = 3000;
     $('resultado').innerHTML = '<div class="res anulada"><div class="grande">ASTP ANULADO</div><div class="det">' + esc(sku) + ' · ' + esc(txt) + '</div></div>';
@@ -1275,6 +1287,7 @@ function carregarZXing() {
   return new Promise(function (ok, falha) {
     if (window.ZXing) return ok();
     var s = document.createElement('script');
+    // shortcut: ZXing do unpkg sem SRI; hospedar o arquivo no repositório
     s.src = 'https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js';
     s.onload = ok; s.onerror = function () { falha(new Error('não carregou o leitor (sem rede?)')); };
     document.head.appendChild(s);

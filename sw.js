@@ -1,5 +1,5 @@
 /* sw.js — deixa o app abrir sem rede (quedas curtas). Não guarda nada do servidor (script.google.com). */
-var CACHE = 'producao-F7.0';
+var CACHE = 'producao-F7.1';
 var BASE = ['./', 'index.html', 'manifest.json', 'icone-192.png', 'icone-512.png', 'logo.png', 'fundo.jpg'];
 var ZXING = 'https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js';
 
@@ -18,15 +18,19 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return;                          // chamadas ao servidor (POST): nunca pelo cache
   if (url.hostname.indexOf('google') >= 0) return;
   if (req.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname.endsWith('/')) {
-    // página: tenta a rede primeiro (pega versão nova); sem rede, usa a guardada
-    e.respondWith(fetch(req).then(function (r) {
-      var cp = r.clone(); caches.open(CACHE).then(function (c) { c.put('index.html', cp); }); return r;
-    }).catch(function () { return caches.match('index.html'); }));
+    // página: tenta a rede primeiro (pega versão nova), até 3 s; sem rede ou lenta, usa a guardada
+    e.respondWith(Promise.race([
+      fetch(req).then(function (r) {
+        if (r.ok) { var cp = r.clone(); caches.open(CACHE).then(function (c) { c.put('index.html', cp); }); }
+        return r;
+      }),
+      new Promise(function (_, no) { setTimeout(no, 3000); })
+    ]).catch(function () { return caches.match('index.html').then(function (c) { return c || fetch(req); }); })); // 1ª abertura sem cache: espera a rede
     return;
   }
   e.respondWith(caches.match(req).then(function (r) {
     return r || fetch(req).then(function (resp) {
-      if (resp.ok && (url.origin === location.origin || url.href === ZXING)) { var cp = resp.clone(); caches.open(CACHE).then(function (c) { c.put(req, cp); }); }
+      if ((resp.ok && url.origin === location.origin) || (url.href === ZXING && (resp.ok || resp.type === 'opaque'))) { var cp = resp.clone(); caches.open(CACHE).then(function (c) { c.put(req, cp); }); }
       return resp;
     });
   }));
