@@ -74,7 +74,10 @@
   .camera { position: relative; margin-top: 10px; background: #000; border-radius: 12px; overflow: hidden; min-height: 120px; }
   .camera video { width: 100%; max-height: 46vh; display: block; object-fit: cover; }
   .camera .mira { position: absolute; left: 10%; right: 10%; top: 50%; height: 0; border-top: 3px solid rgba(255,80,80,.85); }
-  .camera .mira::after { content: ''; position: absolute; left: 50%; top: -60px; height: 120px; border-left: 3px solid rgba(255,80,80,.5); } /* código em pé também é lido */
+  .camera .mira::after { content: ''; position: absolute; left: 50%; top: -60px; height: 120px; border-left: 3px solid rgba(255,80,80,.85); }
+  /* a mira mostra como segurar: linha em pé para o serial, deitada para o SKU, cruz quando vale qualquer um */
+  .camera .mira[data-o="v"] { border-top-color: transparent; }
+  .camera .mira[data-o="h"]::after { display: none; }
   .camera .camMsg { color: #fff; padding: 18px; text-align: center; }
   .dica { min-height: 22px; text-align: center; color: #fff; font-weight: bold; margin-top: 6px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
   .manual { background: #fff; border-radius: 12px; padding: 10px; margin-top: 10px; }
@@ -231,7 +234,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.4';
+var APP_VERSAO = 'F7.5';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -1317,20 +1320,32 @@ function abrirCamera() {
 }
 var RESTR = { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
 /**
- * Um laço só para os dois leitores: cada quadro da câmera vai para um canvas, alternando normal e girado 90°.
- * Assim o código é lido deitado ou em pé, qualquer que seja o leitor (o TRY_HARDER do ZXing não resolvia).
+ * Posição esperada do código: serial em pé ('v'), SKU/EAN deitado ('h'). Olhar uma posição só deixa a leitura rápida.
+ * 'ambos' só onde os dois podem vir no mesmo passo: consulta, gestão e o ASTP (EAN deitado no lugar do serial).
+ */
+function orientacao() {
+  if (LEIT.etapa === 'ean') return 'h';
+  if (LEIT.modoConsulta || LEIT.modoGestao) return 'ambos';
+  if (!LEIT.nc && aceitaAstp()) return 'ambos';
+  return 'v';
+}
+/**
+ * Um laço só para os dois leitores: cada quadro da câmera vai para um canvas, girado 90° quando o código está em pé.
  * decodificar(canvas) devolve uma Promise com o texto lido ou null.
  */
 function abrirLeitor(decodificar) {
   return navigator.mediaDevices.getUserMedia(RESTR).then(function (st) {
     CAM.stream = st; var v = $('video'); v.srcObject = st;
     return v.play().then(function () {
-      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), girar = false, ocupado = false;
+      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), n = 0, ocupado = false, mira = document.querySelector('.mira');
       CAM.timer = setInterval(function () {
         if (ocupado || v.readyState < 2 || LEIT.ocupado || !v.videoWidth) return; ocupado = true;
         var k = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight)); // até 960 px: decodifica mais rápido
         var w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
-        girar = !girar;
+        var o = orientacao(); n++;
+        if (mira.getAttribute('data-o') !== o) mira.setAttribute('data-o', o);
+        // em 'ambos', troca a cada 2 quadros: o ZXing 0.20 falha uma chamada sim, outra não, e cada posição precisa de duas seguidas
+        var girar = o === 'v' || (o === 'ambos' && Math.floor(n / 2) % 2 === 1);
         if (girar) { cv.width = h; cv.height = w; cx.setTransform(0, 1, -1, 0, h, 0); } else { cv.width = w; cv.height = h; cx.setTransform(1, 0, 0, 1, 0, 0); }
         cx.drawImage(v, 0, 0, w, h);
         decodificar(cv).then(function (txt) { if (txt && !LEIT.ocupado) aoLer(txt, 'CAMERA'); }).catch(function () {}).then(function () { ocupado = false; });
@@ -1346,13 +1361,10 @@ function abrirZXing() {
   var hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.EAN_13]);
   var leitor = new ZXing.MultiFormatReader(); leitor.setHints(hints);
-  var uma = function (cv) {
-    try { return leitor.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText(); }
-    catch (e) { return null; } // nada neste quadro
-  };
-  // o ZXing 0.20 falha uma chamada sim, outra não, no mesmo quadro (estado interno): por isso tenta 2x.
-  // Sem isso, alternando deitado/em pé, uma das posições caía sempre na tentativa que falha.
-  return abrirLeitor(function (cv) { return Promise.resolve(uma(cv) || uma(cv)); });
+  return abrirLeitor(function (cv) {
+    try { return Promise.resolve(leitor.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText()); }
+    catch (e) { return Promise.resolve(null); } // nada neste quadro
+  });
 }
 function pararCamera() {
   if (CAM.timer) clearInterval(CAM.timer); CAM.timer = null;
