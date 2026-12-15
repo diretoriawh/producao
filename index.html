@@ -23,11 +23,19 @@
   .marca { text-align: center; padding: 18px 10px 4px; }
   .marca .logo { display: inline-block; background: #fff; border-radius: 16px; padding: 10px 18px; box-shadow: 0 4px 18px rgba(0,0,0,.25); }
   .marca .logo img { display: block; height: 110px; width: auto; }
-  .topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: rgba(0,0,0,.35); color: #fff; }
-  .topo .quem { font-size: 15px; line-height: 1.25; min-width: 0; display: flex; align-items: center; gap: 10px; }
+  .topo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: max(8px, env(safe-area-inset-top)) 12px 8px; background: rgba(0,0,0,.35); color: #fff; }
+  .topo .quem { font-size: 15px; line-height: 1.25; min-width: 0; flex: 1 1 220px; display: flex; align-items: center; gap: 10px; }
+  .topo .quem > div { min-width: 0; overflow-wrap: anywhere; }
   .topo .quem img { height: 46px; background: #fff; border-radius: 8px; padding: 3px; flex-shrink: 0; }
   .topo .quem b { font-size: 18px; }
-  .topo .acoes { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .topo .acoes { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  /* tela estreita (celular, tablet em pé): botões numa linha própria, dividindo a largura */
+  @media (max-width: 820px) {
+    .topo .acoes { flex: 1 1 100%; justify-content: stretch; }
+    .topo .acoes button { flex: 1 1 auto; padding: 10px 8px; font-size: 14px; }
+  }
+  /* zoom travado: sem duplo toque para ampliar e sem pinça (o meta viewport sozinho não basta no iOS) */
+  html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .chip { display: inline-block; padding: 3px 9px; border-radius: 12px; font-size: 13px; font-weight: bold; background: rgba(255,255,255,.2); margin-top: 3px; }
   .chip.off { background: var(--amarelo); color: #000; }
   .cartao { background: #fff; border-radius: 12px; padding: 18px; margin: 14px auto; max-width: 620px; box-shadow: 0 4px 18px rgba(0,0,0,.2); }
@@ -61,6 +69,7 @@
   .camera { position: relative; margin-top: 10px; background: #000; border-radius: 12px; overflow: hidden; min-height: 120px; }
   .camera video { width: 100%; max-height: 46vh; display: block; object-fit: cover; }
   .camera .mira { position: absolute; left: 10%; right: 10%; top: 50%; height: 0; border-top: 3px solid rgba(255,80,80,.85); }
+  .camera .mira::after { content: ''; position: absolute; left: 50%; top: -60px; height: 120px; border-left: 3px solid rgba(255,80,80,.5); } /* código em pé também é lido */
   .camera .camMsg { color: #fff; padding: 18px; text-align: center; }
   .dica { min-height: 22px; text-align: center; color: #fff; font-weight: bold; margin-top: 6px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
   .manual { background: #fff; border-radius: 12px; padding: 10px; margin-top: 10px; }
@@ -218,7 +227,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.2';
+var APP_VERSAO = 'F7.3';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -1318,6 +1327,7 @@ function abrirNativo() {
 function abrirZXing() {
   var hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.EAN_13]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true); // tenta também a imagem girada 90°: lê o código deitado ou em pé
   CAM.zx = new ZXing.BrowserMultiFormatReader(hints, 150);
   return CAM.zx.decodeFromConstraints(RESTR, 'video', function (res) { if (res && !LEIT.ocupado) aoLer(res.getText(), 'CAMERA'); });
 }
@@ -1334,6 +1344,9 @@ document.addEventListener('visibilitychange', function () {
 var WL = null;
 function manterTelaLigada() { try { if (navigator.wakeLock && !WL) navigator.wakeLock.request('screen').then(function (w) { WL = w; w.addEventListener('release', function () { WL = null; }); }).catch(function () {}); } catch (e) {} }
 
+// trava o zoom de pinça e de duplo toque (iOS ignora o user-scalable=no do viewport)
+['gesturestart', 'gesturechange'].forEach(function (ev) { document.addEventListener(ev, function (e) { e.preventDefault(); }, { passive: false }); });
+document.addEventListener('touchmove', function (e) { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
 iniciar();
 </script>
 </body>
