@@ -234,7 +234,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.5';
+var APP_VERSAO = 'F7.6';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -1316,6 +1316,7 @@ function abrirCamera() {
   var temBD = 'BarcodeDetector' in window;
   var p = temBD ? BarcodeDetector.getSupportedFormats().then(function (f) { return f.indexOf('code_128') >= 0 && f.indexOf('ean_13') >= 0; }).catch(function () { return false; }) : Promise.resolve(false);
   p.then(function (nativo) { return nativo ? abrirNativo() : carregarZXing().then(abrirZXing); })
+    .then(function () { $('rodape').textContent = 'App de leitura ' + APP_VERSAO + ' · tablet ' + APP.dispositivo + ' · câmera ' + CAM.motor; })
     .catch(function (e) { camMsg('Câmera não abriu (' + (e.name === 'NotAllowedError' ? 'permissão negada' : (e.message || e.name || 'erro')) + '). Toque em "Reabrir câmera" ou digite o código.'); });
 }
 var RESTR = { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
@@ -1329,41 +1330,53 @@ function orientacao() {
   if (!LEIT.nc && aceitaAstp()) return 'ambos';
   return 'v';
 }
-/**
- * Um laço só para os dois leitores: cada quadro da câmera vai para um canvas, girado 90° quando o código está em pé.
- * decodificar(canvas) devolve uma Promise com o texto lido ou null.
- */
-function abrirLeitor(decodificar) {
+/** Leitor nativo do Chrome (Android): já lê o código em qualquer posição, direto do vídeo. */
+function abrirNativo() {
   return navigator.mediaDevices.getUserMedia(RESTR).then(function (st) {
-    CAM.stream = st; var v = $('video'); v.srcObject = st;
+    CAM.stream = st; var v = $('video'); v.srcObject = st; CAM.motor = 'nativa';
     return v.play().then(function () {
-      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), n = 0, ocupado = false, mira = document.querySelector('.mira');
+      var det = new BarcodeDetector({ formats: ['code_128', 'ean_13'] }), ocupado = false;
       CAM.timer = setInterval(function () {
-        if (ocupado || v.readyState < 2 || LEIT.ocupado || !v.videoWidth) return; ocupado = true;
-        var k = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight)); // até 960 px: decodifica mais rápido
-        var w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
-        var o = orientacao(); n++;
-        if (mira.getAttribute('data-o') !== o) mira.setAttribute('data-o', o);
-        // em 'ambos', troca a cada 2 quadros: o ZXing 0.20 falha uma chamada sim, outra não, e cada posição precisa de duas seguidas
-        var girar = o === 'v' || (o === 'ambos' && Math.floor(n / 2) % 2 === 1);
-        if (girar) { cv.width = h; cv.height = w; cx.setTransform(0, 1, -1, 0, h, 0); } else { cv.width = w; cv.height = h; cx.setTransform(1, 0, 0, 1, 0, 0); }
-        cx.drawImage(v, 0, 0, w, h);
-        decodificar(cv).then(function (txt) { if (txt && !LEIT.ocupado) aoLer(txt, 'CAMERA'); }).catch(function () {}).then(function () { ocupado = false; });
-      }, 100);
+        if (ocupado || v.readyState < 2 || LEIT.ocupado) return; ocupado = true;
+        det.detect(v).then(function (cods) { if (cods.length) aoLer(cods[0].rawValue, 'CAMERA'); }).catch(function () {}).then(function () { ocupado = false; });
+      }, 120);
     });
   });
 }
-function abrirNativo() {
-  var det = new BarcodeDetector({ formats: ['code_128', 'ean_13'] });
-  return abrirLeitor(function (cv) { return det.detect(cv).then(function (c) { return c.length ? c[0].rawValue : null; }); });
-}
+/**
+ * ZXing: o quadro vira tons de cinza aqui mesmo. O conversor do ZXing 0.20 inverte as cores a cada quadro
+ * (para ler código claro em fundo escuro) e por isso falhava um quadro sim, outro não.
+ * Serial em pé: lê o quadro girado 90°. SKU deitado: lê o quadro normal. 'ambos': tenta os dois no mesmo quadro.
+ */
 function abrirZXing() {
   var hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.EAN_13]);
   var leitor = new ZXing.MultiFormatReader(); leitor.setHints(hints);
-  return abrirLeitor(function (cv) {
-    try { return Promise.resolve(leitor.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText()); }
-    catch (e) { return Promise.resolve(null); } // nada neste quadro
+  return navigator.mediaDevices.getUserMedia(RESTR).then(function (st) {
+    CAM.stream = st; var v = $('video'); v.srcObject = st; CAM.motor = 'ZXing';
+    return v.play().then(function () {
+      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), mira = document.querySelector('.mira');
+      var ler = function (lum, w, h) {
+        try { return leitor.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.RGBLuminanceSource(lum, w, h)))).getText(); }
+        catch (e) { return null; } // nada neste quadro
+      };
+      CAM.timer = setInterval(function () {
+        if (LEIT.ocupado || v.readyState < 2 || !v.videoWidth) return;
+        var o = orientacao(); if (mira.getAttribute('data-o') !== o) mira.setAttribute('data-o', o);
+        var w = v.videoWidth, h = v.videoHeight;
+        if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+        cx.drawImage(v, 0, 0, w, h);
+        var px = cx.getImageData(0, 0, w, h).data, n = w * h, cinza = new Uint8ClampedArray(n), i, j;
+        for (i = 0, j = 0; i < n; i++, j += 4) cinza[i] = (306 * px[j] + 601 * px[j + 1] + 117 * px[j + 2] + 512) >> 10;
+        var txt = o !== 'v' ? ler(cinza, w, h) : null;
+        if (!txt && o !== 'h') { // gira 90°: o código em pé fica deitado para o leitor
+          var g = new Uint8ClampedArray(n), x, y;
+          for (y = 0; y < h; y++) for (x = 0; x < w; x++) g[x * h + (h - 1 - y)] = cinza[y * w + x];
+          txt = ler(g, h, w);
+        }
+        if (txt && !LEIT.ocupado) aoLer(txt, 'CAMERA');
+      }, 150);
+    });
   });
 }
 function pararCamera() {
