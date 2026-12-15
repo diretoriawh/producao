@@ -29,8 +29,13 @@
   .topo .quem img { height: 46px; background: #fff; border-radius: 8px; padding: 3px; flex-shrink: 0; }
   .topo .quem b { font-size: 18px; }
   .topo .acoes { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
-  /* tela estreita (celular, tablet em pé): botões numa linha própria, dividindo a largura */
+  /* Ajuda e Sair: pequenos, no canto, longe dos botões de trabalho (evita toque sem querer) */
+  .topo .conta { display: flex; gap: 6px; flex-shrink: 0; order: 2; align-self: flex-start; }
+  button.mini { font-size: 13px; padding: 6px 10px; border-radius: 8px; }
+  /* tela estreita (celular, tablet em pé): botões de trabalho numa linha própria, dividindo a largura */
   @media (max-width: 820px) {
+    .topo .conta { order: 0; }
+    .topo .acoes { order: 1; }
     .topo .acoes { flex: 1 1 100%; justify-content: stretch; }
     .topo .acoes button { flex: 1 1 auto; padding: 10px 8px; font-size: 14px; }
   }
@@ -166,9 +171,8 @@
       <button class="lar peq" id="btNovaNC">Registrar NC</button>
       <button class="claro peq oculto" id="btGestao">Gestão</button>
       <button class="claro peq" id="btConsulta">Consultar</button>
-      <button class="claro peq" id="btAjuda2">Ajuda</button>
-      <button class="perigo peq" id="btSair">Sair</button>
     </div>
+    <div class="conta"><button class="claro mini" id="btAjuda2">Ajuda</button><button class="perigo mini" id="btSair">Sair</button></div>
   </div>
   <div class="leitura">
     <div class="pedido" id="pedido">Leia o SERIAL</div>
@@ -227,7 +231,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.3';
+var APP_VERSAO = 'F7.4';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -1312,29 +1316,47 @@ function abrirCamera() {
     .catch(function (e) { camMsg('Câmera não abriu (' + (e.name === 'NotAllowedError' ? 'permissão negada' : (e.message || e.name || 'erro')) + '). Toque em "Reabrir câmera" ou digite o código.'); });
 }
 var RESTR = { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
-function abrirNativo() {
+/**
+ * Um laço só para os dois leitores: cada quadro da câmera vai para um canvas, alternando normal e girado 90°.
+ * Assim o código é lido deitado ou em pé, qualquer que seja o leitor (o TRY_HARDER do ZXing não resolvia).
+ * decodificar(canvas) devolve uma Promise com o texto lido ou null.
+ */
+function abrirLeitor(decodificar) {
   return navigator.mediaDevices.getUserMedia(RESTR).then(function (st) {
     CAM.stream = st; var v = $('video'); v.srcObject = st;
     return v.play().then(function () {
-      var det = new BarcodeDetector({ formats: ['code_128', 'ean_13'] }), ocupado = false;
+      var cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true }), girar = false, ocupado = false;
       CAM.timer = setInterval(function () {
-        if (ocupado || v.readyState < 2 || LEIT.ocupado) return; ocupado = true;
-        det.detect(v).then(function (cods) { if (cods.length) aoLer(cods[0].rawValue, 'CAMERA'); }).catch(function () {}).then(function () { ocupado = false; });
-      }, 120);
+        if (ocupado || v.readyState < 2 || LEIT.ocupado || !v.videoWidth) return; ocupado = true;
+        var k = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight)); // até 960 px: decodifica mais rápido
+        var w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
+        girar = !girar;
+        if (girar) { cv.width = h; cv.height = w; cx.setTransform(0, 1, -1, 0, h, 0); } else { cv.width = w; cv.height = h; cx.setTransform(1, 0, 0, 1, 0, 0); }
+        cx.drawImage(v, 0, 0, w, h);
+        decodificar(cv).then(function (txt) { if (txt && !LEIT.ocupado) aoLer(txt, 'CAMERA'); }).catch(function () {}).then(function () { ocupado = false; });
+      }, 100);
     });
   });
+}
+function abrirNativo() {
+  var det = new BarcodeDetector({ formats: ['code_128', 'ean_13'] });
+  return abrirLeitor(function (cv) { return det.detect(cv).then(function (c) { return c.length ? c[0].rawValue : null; }); });
 }
 function abrirZXing() {
   var hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.EAN_13]);
-  hints.set(ZXing.DecodeHintType.TRY_HARDER, true); // tenta também a imagem girada 90°: lê o código deitado ou em pé
-  CAM.zx = new ZXing.BrowserMultiFormatReader(hints, 150);
-  return CAM.zx.decodeFromConstraints(RESTR, 'video', function (res) { if (res && !LEIT.ocupado) aoLer(res.getText(), 'CAMERA'); });
+  var leitor = new ZXing.MultiFormatReader(); leitor.setHints(hints);
+  var uma = function (cv) {
+    try { return leitor.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)))).getText(); }
+    catch (e) { return null; } // nada neste quadro
+  };
+  // o ZXing 0.20 falha uma chamada sim, outra não, no mesmo quadro (estado interno): por isso tenta 2x.
+  // Sem isso, alternando deitado/em pé, uma das posições caía sempre na tentativa que falha.
+  return abrirLeitor(function (cv) { return Promise.resolve(uma(cv) || uma(cv)); });
 }
 function pararCamera() {
   if (CAM.timer) clearInterval(CAM.timer); CAM.timer = null;
   if (CAM.stream) CAM.stream.getTracks().forEach(function (t) { t.stop(); }); CAM.stream = null;
-  if (CAM.zx) { try { CAM.zx.reset(); } catch (e) {} CAM.zx = null; }
 }
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) pararCamera();
