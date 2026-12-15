@@ -74,6 +74,10 @@
   .camera { position: relative; margin-top: 10px; background: #000; border-radius: 12px; overflow: hidden; min-height: 120px; }
   .camera video { width: 100%; max-height: 46vh; display: block; object-fit: cover; }
   .camera .mira { position: absolute; left: 10%; right: 10%; top: 50%; height: 0; border-top: 3px solid rgba(255,80,80,.85); }
+  /* a mira mostra como segurar: linha em pé para o serial, deitada para o SKU, cruz quando vale qualquer um */
+  .camera .mira[data-o="v"], .camera .mira[data-o="ambos"] { border-top-color: transparent; }
+  .camera .mira[data-o="v"]::after, .camera .mira[data-o="ambos"]::after { content: ''; position: absolute; left: 50%; top: -70px; height: 140px; border-left: 3px solid rgba(255,80,80,.85); }
+  .camera .mira[data-o="ambos"] { border-top-color: rgba(255,80,80,.85); }
   .camera .camMsg { color: #fff; padding: 18px; text-align: center; }
   .dica { min-height: 22px; text-align: center; color: #fff; font-weight: bold; margin-top: 6px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
   .manual { background: #fff; border-radius: 12px; padding: 10px; margin-top: 10px; }
@@ -230,7 +234,7 @@
 
 <script>
 /* ================= Configuração ================= */
-var APP_VERSAO = 'F7.7';
+var APP_VERSAO = 'F7.8';
 var API_URL = window.API_URL_TESTE || 'https://script.google.com/macros/s/AKfycbxtCUkW9stMLHfC0YNUgiUlIqXwDj7EDF2pVmybjoVL_1Pf_EedSIcI6U9NPuBYUBc/exec';
 var TIMEOUT_MS = 9000;          // sem resposta nesse tempo = sem rede (o reenvio usa o mesmo ID: não duplica)
 var TIMEOUT_NC_MS = 30000;      // NC com foto: o servidor grava no Drive (mais lento)
@@ -1316,6 +1320,13 @@ function abrirCamera() {
     .catch(function (e) { camMsg('Câmera não abriu (' + (e.name === 'NotAllowedError' ? 'permissão negada' : (e.message || e.name || 'erro')) + '). Toque em "Reabrir câmera" ou digite o código.'); });
 }
 var RESTR = { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+/** Posição do código: serial em pé ('v'), SKU deitado ('h'); 'ambos' onde pode vir qualquer um (consulta, gestão, ASTP). */
+function orientacao() {
+  if (LEIT.etapa === 'ean') return 'h';
+  if (LEIT.modoConsulta || LEIT.modoGestao) return 'ambos';
+  if (!LEIT.nc && aceitaAstp()) return 'ambos';
+  return 'v';
+}
 function abrirNativo() {
   return navigator.mediaDevices.getUserMedia(RESTR).then(function (st) {
     CAM.stream = st; var v = $('video'); v.srcObject = st; CAM.motor = 'nativa';
@@ -1332,6 +1343,18 @@ function abrirZXing() {
   var hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.EAN_13]);
   CAM.zx = new ZXing.BrowserMultiFormatReader(hints, 150); CAM.motor = 'ZXing';
+  // Serial (código em pé): liga o TRY_HARDER, que também tenta a imagem girada 90° (foi o que leu o serial em pé no iOS, F7.3).
+  // SKU (código deitado): leitura simples, como na F7.2. Troca o modo só quando a etapa muda.
+  var girado = new Map(hints); girado.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  // Com TRY_HARDER o ZXing deixa de ler o código deitado; por isso 'ambos' alterna os dois modos a cada 2 quadros
+  // (o ZXing inverte as cores um quadro sim, outro não: cada modo precisa de 2 quadros seguidos).
+  var zx = CAM.zx, base = zx.decodeBitmap.bind(zx), modo = null, n = 0, mira = document.querySelector('.mira');
+  zx.decodeBitmap = function (bmp) {
+    var o = orientacao(), m = o === 'ambos' ? (Math.floor(n++ / 2) % 2 ? 'v' : 'h') : o;
+    if (mira.getAttribute('data-o') !== o) mira.setAttribute('data-o', o);
+    if (m !== modo) { modo = m; zx.reader.setHints(m === 'h' ? hints : girado); }
+    return base(bmp);
+  };
   return CAM.zx.decodeFromConstraints(RESTR, 'video', function (res) { if (res && !LEIT.ocupado) aoLer(res.getText(), 'CAMERA'); });
 }
 function pararCamera() {
